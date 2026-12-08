@@ -1,0 +1,13 @@
+[[keys.command]]
+key = "prefix+shift+e"
+type = "shell"
+command = "$HOME/.local/bin/cursor-open -r"
+description = "open focused pane in the local editor"
+
+[[keys.command]]
+key = "prefix+ctrl+e"
+type = "popup"
+command = "$HOME/.local/bin/cursor-open -m -r"
+description = "open focused pane in a chosen local editor"
+width = "40%"
+height = "30%"

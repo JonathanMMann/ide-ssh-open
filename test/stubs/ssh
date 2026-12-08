@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ "$1" = -G ]; then
+  printf 'user tester\nport 2222\nhostname example\n'
+  exit 0
+fi
+for last; do :; done
+exec sh -c "$last"

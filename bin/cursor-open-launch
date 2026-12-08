@@ -1,0 +1,110 @@
+#!/bin/sh
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    "/"*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+CO_ROOT=$(cd "$(dirname "$self")/.." && pwd)
+. "$CO_ROOT/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: cursor-open-launch [-n] EDITOR HOST PATH
+
+Open PATH on HOST in a local editor. Use "-" as HOST to open a local path.
+
+  -n    print the command instead of running it
+
+Editors are listed in editors.conf. Environment:
+  CURSOR_OPEN_VSCODE_FLAGS  extra flags for VS Code family CLIs (for example -n)
+  CURSOR_OPEN_JB_REMOTE     toolbox (default) or gateway
+EOF
+}
+
+while getopts nh opt; do
+  case $opt in
+    n) CO_DRY=1 ;;
+    h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ "$#" -eq 3 ] || { usage >&2; exit 2; }
+
+editor=$1
+host=$2
+path=$3
+
+[ -n "${CURSOR_OPEN_DRY:-}" ] && CO_DRY=1
+export CO_DRY="${CO_DRY:-}"
+
+co_valid_editor "$editor" || co_die "invalid editor name"
+co_valid_path "$path" || co_die "path must be absolute and printable"
+local_open=0
+if [ "$host" = "-" ]; then
+  local_open=1
+else
+  co_valid_host "$host" || co_die "invalid host"
+fi
+
+row=$(co_editor_row "$editor") || co_die "unknown editor: $editor"
+IFS='|' read -r e_name e_kind e_app e_scheme e_hint <<EOF
+$row
+EOF
+
+launch_vscode() {
+  cli=$(co_find_cli "$e_name" "$e_app" || true)
+  flags=${CURSOR_OPEN_VSCODE_FLAGS:-}
+  # Default Cursor to the classic IDE window instead of the Agents window.
+  if [ "$e_name" = cursor ] && [ -z "$flags" ]; then flags=--classic; fi
+  if [ "$local_open" -eq 1 ]; then
+    if [ -n "$cli" ]; then
+      co_exec "$cli" $flags "$path"
+    else
+      co_exec open -a "$e_app" "$path"
+    fi
+    return
+  fi
+  enc=$(co_urlenc "$path")
+  if [ -n "$cli" ]; then
+    co_exec "$cli" $flags --folder-uri "vscode-remote://ssh-remote+$host$enc"
+  else
+    co_exec open "$e_scheme://vscode-remote/ssh-remote+$host$enc"
+  fi
+}
+
+launch_jetbrains() {
+  if [ "$local_open" -eq 1 ]; then
+    app=$(co_find_app "$e_app") || co_die "$e_name is not installed"
+    co_exec open -a "$app" "$path"
+    return
+  fi
+  user=$(co_ssh_field "$host" user)
+  port=$(co_ssh_field "$host" port)
+  user=${user:-$(id -un)}
+  port=${port:-22}
+  case ${CURSOR_OPEN_JB_REMOTE:-toolbox} in
+    toolbox)
+      url="jetbrains://gateway/ssh/environment?h=$(co_urlenc "$host" '')&u=$(co_urlenc "$user" '')&p=$port&launchIde=true&ideHint=$e_hint&projectHint=$(co_urlenc "$path")"
+      ;;
+    gateway)
+      ide=$(co_jb_ide_path "$host") || co_die "no JetBrains backend found on $host"
+      url="jetbrains-gateway://connect#type=ssh&host=$(co_urlenc "$host" '')&port=$port&user=$(co_urlenc "$user" '')&idePath=$(co_urlenc "$ide")&projectPath=$(co_urlenc "$path")&deploy=false"
+      ;;
+    *)
+      co_die "CURSOR_OPEN_JB_REMOTE must be toolbox or gateway"
+      ;;
+  esac
+  co_exec open "$url"
+}
+
+case $e_kind in
+  vscode) launch_vscode ;;
+  jetbrains) launch_jetbrains ;;
+  *) co_die "unsupported editor kind: $e_kind" ;;
+esac

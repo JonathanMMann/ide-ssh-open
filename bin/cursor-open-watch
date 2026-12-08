@@ -1,0 +1,80 @@
+#!/bin/sh
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    "/"*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+CO_ROOT=$(cd "$(dirname "$self")/.." && pwd)
+. "$CO_ROOT/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: cursor-open-watch [HOST ...]
+
+Run on the machine with the editors. For every HOST (an ssh alias), follow
+~/.cursor-open/requests over ssh and open each requested path locally.
+Hosts default to the lines of ~/.config/cursor-open/hosts.
+EOF
+}
+
+case ${1:-} in
+  -h | --help) usage; exit 0 ;;
+esac
+
+if [ "$#" -eq 0 ] && [ -r "$CO_CONF_DIR/hosts" ]; then
+  set -- $(awk 'NF && $1 !~ /^#/ { print $1 }' "$CO_CONF_DIR/hosts")
+fi
+[ "$#" -gt 0 ] || { usage >&2; exit 2; }
+
+for h in "$@"; do
+  co_valid_host "$h" || co_die "invalid host: $h"
+done
+
+mkdir -p "$CO_STATE_DIR"
+logfile=$CO_STATE_DIR/cursor-open.log
+if [ -f "$logfile" ] && [ "$(wc -c <"$logfile")" -gt 1048576 ]; then
+  mv "$logfile" "$logfile.1"
+fi
+
+launch() {
+  host=$1
+  line=$2
+  [ -n "$line" ] || return 0
+  editor=${line%%|*}
+  path=${line#*|}
+  [ -n "$editor" ] || editor=$(co_default_editor)
+  if ! co_valid_editor "$editor" || ! co_valid_path "$path"; then
+    co_log "$host: rejected request: $line"
+    return 0
+  fi
+  co_log "$host: $editor $path"
+  if ! "$CO_ROOT/bin/cursor-open-launch" "$editor" "$host" "$path" >>"$logfile" 2>&1; then
+    co_log "$host: launch failed for $editor $path"
+  fi
+}
+
+follow() {
+  host=$1
+  while :; do
+    ssh -o BatchMode=yes -o ConnectTimeout=45 -o ClearAllForwardings=yes \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$host" \
+      "mkdir -p ~/$CO_REQ_DIR && touch ~/$CO_REQ_FILE && exec tail -n0 -F ~/$CO_REQ_FILE" 2>>"$logfile" |
+      while IFS= read -r line; do
+        launch "$host" "$line"
+      done
+    co_log "$host: connection ended, retrying in 5s"
+    sleep 5
+  done
+}
+
+trap 'kill 0' INT TERM
+co_log "watching: $*"
+for h in "$@"; do
+  follow "$h" &
+done
+wait

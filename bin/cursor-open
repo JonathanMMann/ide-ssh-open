@@ -1,0 +1,115 @@
+#!/bin/sh
+set -u
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    "/"*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+CO_ROOT=$(cd "$(dirname "$self")/.." && pwd)
+. "$CO_ROOT/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage: cursor-open [-e EDITOR] [-r] [-m] [-n] [PATH]
+       cursor-open -l
+
+Ask your local machine to open PATH (default: current directory) in an editor.
+The local watcher (cursor-open-watch) picks the request up over ssh.
+
+  -e EDITOR  editor name, see -l (default: local default, usually cursor)
+  -r         open the enclosing git worktree root, if there is one
+  -m         choose the editor from a menu
+  -n         print the request instead of sending it
+  -l         list known editors
+
+Path fallbacks: PATH argument, $HERDR_ACTIVE_PANE_CWD, then $PWD.
+Menu entries come from $CURSOR_OPEN_MENU or ~/.config/cursor-open/menu.
+EOF
+}
+
+choose_editor() {
+  names=${CURSOR_OPEN_MENU:-}
+  if [ -z "$names" ] && [ -r "$CO_CONF_DIR/menu" ]; then
+    names=$(tr '\n' ' ' <"$CO_CONF_DIR/menu")
+  fi
+  names=${names:-cursor code idea}
+  i=1
+  for n in $names; do
+    printf '  %s) %s\n' "$i" "$n" >&2
+    i=$((i + 1))
+  done
+  printf '  choice [1]: ' >&2
+  read -r choice || exit 1
+  choice=${choice:-1}
+  case $choice in
+    '' | *[!0-9]*) co_die "invalid choice" ;;
+  esac
+  i=1
+  for n in $names; do
+    if [ "$i" -eq "$choice" ]; then
+      printf '%s\n' "$n"
+      return
+    fi
+    i=$((i + 1))
+  done
+  co_die "invalid choice"
+}
+
+editor=${CURSOR_OPEN_EDITOR:-}
+gitroot=0
+menu=0
+dry=0
+while getopts e:rmnlh opt; do
+  case $opt in
+    e) editor=$OPTARG ;;
+    r) gitroot=1 ;;
+    m) menu=1 ;;
+    n) dry=1 ;;
+    l) co_editor_names; exit 0 ;;
+    h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+target=${1:-${HERDR_ACTIVE_PANE_CWD:-$PWD}}
+[ -d "$target" ] || target=$(dirname "$target")
+path=$(cd "$target" 2>/dev/null && pwd -P) || co_die "no such directory: $target"
+
+if [ "$gitroot" -eq 1 ]; then
+  if root=$(git -C "$path" rev-parse --show-toplevel 2>/dev/null); then
+    path=$root
+  fi
+fi
+
+if [ "$menu" -eq 1 ]; then
+  printf '  open %s\n' "$path" >&2
+  editor=$(choose_editor) || exit 1
+fi
+
+if [ -n "$editor" ]; then
+  co_valid_editor "$editor" || co_die "invalid editor name: $editor"
+  co_editor_row "$editor" >/dev/null || co_die "unknown editor: $editor (see -l)"
+fi
+
+co_valid_path "$path" || co_die "path contains unsupported characters"
+
+line=$editor'|'$path
+if [ "$dry" -eq 1 ]; then
+  printf '%s\n' "$line"
+  exit 0
+fi
+
+dir=$HOME/$CO_REQ_DIR
+req=$HOME/$CO_REQ_FILE
+mkdir -p "$dir"
+chmod 700 "$dir"
+if [ -f "$req" ] && [ "$(wc -c <"$req")" -gt 65536 ]; then
+  : >"$req"
+fi
+printf '%s\n' "$line" >>"$req"
+printf 'cursor-open: requested %s in %s\n' "$path" "${editor:-default editor}" >&2
