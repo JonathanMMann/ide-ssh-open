@@ -1,0 +1,15 @@
+.DS_Store
+*.log
+*.swp
+*~
+.env
+.env.*
+*.pem
+*.key
+/.agents/
+/.aws/
+/.codex/
+/.cursor/
+/.idea/
+/.ssh/
+/.vscode/

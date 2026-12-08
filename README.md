@@ -1,129 +1,185 @@
 # ide-ssh-open
 
-Open a directory from a remote server in a local editor on your Mac, with one command.
+Open a remote project in a local IDE from an SSH session. Choose an editor such as Cursor, VS Code, IntelliJ IDEA, or PyCharm.
 
-The server asks, your Mac opens. The server writes a request line; a watcher on the Mac follows that file over SSH and launches the editor locally. The Mac pulls because the server cannot authenticate back to it.
+Run `cursor-open` on the server. A watcher on the client follows the request file over SSH and launches the editor with the remote project path.
 
-```
-server: cursor-open ~/path  ->  ~/.cursor-open/requests
-                                       | tail -F over ssh (on the Mac)
-Mac:    cursor-open-watch  ->  cursor-open-launch  ->  Cursor / VS Code / JetBrains
+```text
+Server shell → request file → SSH watcher on client → local IDE
 ```
 
-Works from any shell on the server: plain terminal, tmux, herdr, or an agent pane.
+The server command works in SSH sessions started through OpenSSH, iTerm2, Windows Terminal, or PuTTY, as well as remote tmux and herdr panes. The client is the computer running the watcher and the IDE.
 
-## Layout
+## Requirements
 
-| Path | Purpose |
+| Component | Requirements |
 | --- | --- |
-| `bin/cursor-open` | Server side. Writes a request for a path. |
-| `bin/cursor-open-watch` | Mac side. Follows request files over SSH and dispatches each one. |
-| `bin/cursor-open-launch` | Mac side. Opens one path in one editor (also usable directly). |
-| `lib/common.sh` | Shared helpers: validation, URL encoding, editor and app lookup. |
-| `editors.conf` | Editor table: `name\|kind\|app-or-cli\|scheme\|JetBrains-hint`. |
-| `integrations/` | Key bindings for tmux and herdr, and the macOS LaunchAgent plist. |
-| `install.sh` | Installs the commands and, on macOS, the watcher. |
-| `test.sh` | Test suite. Uses stubs in `test/stubs/`; no Mac or editor needed. |
+| Server | A Unix-like system with a POSIX shell, `tail -F`, and standard command-line utilities. Git is used by the optional worktree-root mode. |
+| Client watcher | A POSIX shell, OpenSSH, `awk`, `mktemp`, and `mkfifo`. SSH authentication must work without an interactive prompt. |
+| macOS editor launch | VS Code-family editors can be found through their CLI or application bundle. JetBrains links are opened through the macOS `open` command. The installer also configures a LaunchAgent. |
+| Linux editor launch | A VS Code-family editor CLI, such as `cursor` or `code`, on `PATH`, with support for Remote SSH folder URIs. Start the watcher manually or through your own service manager. |
+
+The selected editor needs its SSH remote-development support configured. The watcher and editor must be able to use the same SSH host alias. The current JetBrains launcher uses macOS `open`. A native Windows watcher and installer are outside the current implementation.
 
 ## Install
 
-Clone the repository on the server and on your Mac:
+Clone the repository on the server and the client. Keep each checkout in place because the installed commands are symlinks into it.
 
-```bash
-git clone https://github.com/jonathanmmann/ide-ssh-open.git ~/ide-ssh-open
+```sh
+git clone https://github.com/jonathanmmann/ide-ssh-open.git
+cd ide-ssh-open
 ```
 
-On the server (the machine you work on):
+On the server, install the request command.
 
-```bash
-~/ide-ssh-open/install.sh server
+```sh
+./install.sh server
 ```
 
-This links `cursor-open` into `~/.local/bin`. Make sure that directory is on `PATH`.
+On the client, check SSH access and register the host. `devbox` is an example alias from your SSH configuration.
 
-On your Mac, register the server using the host name or alias you use with SSH. This example uses `devbox`:
-
-```bash
-~/ide-ssh-open/install.sh mac devbox
+```sh
+ssh -o BatchMode=yes devbox true
+./install.sh mac devbox
 ```
 
-`install.sh mac` links the three commands into `~/.local/bin`, adds each host to `~/.config/cursor-open/hosts`, and on macOS installs and starts the LaunchAgent `dev.cursor-open.watch`. Log file: `~/.local/state/cursor-open/cursor-open.log`.
+The client installer is currently named `mac`. It links all three commands into `~/.local/bin` and saves the host aliases in `~/.config/cursor-open/hosts`. You can register several hosts in one invocation.
 
-Requirements on the Mac:
-
-- `ssh -o BatchMode=yes devbox true` must succeed (key auth, or a key in your agent).
-- The editor you want installed. Cursor is found at `/Applications/Cursor.app`; the CLI does not need to be on `PATH`.
-- For JetBrains, the IDE in `/Applications` (or Toolbox's folder). Opening a project uses the Toolbox link by default.
-
-## Use
-
-On the server:
-
-```bash
-cursor-open                 # current directory, default editor (cursor)
-cursor-open ~/work/app      # a specific path
-cursor-open -r              # enclosing git worktree root, if there is one
-cursor-open -e idea         # a specific editor
-cursor-open -m -r           # pick the editor from a menu
-cursor-open -l              # list known editors
-cursor-open -n              # print the request line instead of sending it
+```sh
+./install.sh mac devbox buildbox
 ```
 
-Path fallback: the argument, then `$HERDR_ACTIVE_PANE_CWD`, then `$PWD`. Inside herdr, the focused pane's directory is used.
+On macOS, it installs and starts the LaunchAgent `dev.cursor-open.watch`. On Linux, start the watcher in a client terminal and leave it running.
 
-Default editor precedence: `$CURSOR_OPEN_EDITOR`, then `~/.config/cursor-open/editor` on the Mac, then `cursor`. The server side reads its own `CURSOR_OPEN_EDITOR` only; the Mac's watcher decides the editor for requests that name none.
-
-Menu entries: `$CURSOR_OPEN_MENU`, then `~/.config/cursor-open/menu` on the server, then `cursor code idea`.
-
-After sending, the watcher opens the editor within a second or two. If nothing opens, check the log on the Mac.
-
-### Key bindings
-
-Snippets are in `integrations/`. They are not applied automatically.
-
-- tmux: add `integrations/tmux.conf` to `~/.tmux.conf` and reload with `tmux source-file ~/.tmux.conf`. `prefix E` opens the worktree root; `prefix Ctrl-e` opens the menu.
-- herdr: add the entries from `integrations/herdr.toml` to the server's `~/.config/herdr/config.toml`, then run `herdr server reload-config`. `prefix+shift+e` opens the focused pane's worktree root; `prefix+ctrl+e` opens the menu.
-
-### Editors
-
-`editors.conf` is the list the tool knows about. Each row is:
-
+```sh
+cursor-open-watch
 ```
+
+Add `~/.local/bin` to `PATH` on both machines. `PREFIX` can override the directory where the installer places command symlinks.
+
+## Examples
+
+Run these commands on the server, from a directory you want to open.
+
+```sh
+cursor-open                         # current directory in the default editor
+cursor-open -e code ~/projects/api   # a project in VS Code
+cursor-open -e idea -r               # enclosing Git worktree in IntelliJ IDEA
+cursor-open -m ~/projects/site       # choose an editor from the menu
+```
+
+The default editor is Cursor. Use `-e` to select another editor, or configure the client default below.
+
+| Editor | Request example |
+| --- | --- |
+| Cursor | `cursor-open -e cursor ~/projects/app` |
+| VS Code | `cursor-open -e code ~/projects/app` |
+| IntelliJ IDEA | `cursor-open -e idea ~/projects/app` |
+| PyCharm | `cursor-open -e pycharm ~/projects/app` |
+
+The editor table also includes VS Code Insiders, VSCodium, Windsurf, WebStorm, PhpStorm, GoLand, CLion, RubyMine, Rider, DataGrip, and RustRover. Use `cursor-open -l` to list the configured names.
+
+Additional commands help inspect requests and test the client launcher.
+
+```sh
+# On the server, print a request without writing it.
+cursor-open -n -e code ~/projects/app
+
+# On the client, open a remote directory directly.
+cursor-open-launch code devbox /srv/projects/app
+
+# On the client, show the launch command without executing it.
+cursor-open-launch -n idea devbox /srv/projects/app
+```
+
+With no path argument, the server uses `$HERDR_ACTIVE_PANE_CWD` when set, then `$PWD`. Paths are resolved on the server. Passing a file opens its parent directory. `-r` uses the enclosing Git worktree root when one is available.
+
+## Configuration
+
+Configuration files live in `~/.config/cursor-open` by default.
+
+| File | Purpose |
+| --- | --- |
+| `hosts` | Client-side SSH aliases, one per line. Blank lines and lines beginning with `#` are ignored. |
+| `editor` | Client-side default editor name for requests with no explicit editor. |
+| `menu` | Server-side editor names for `cursor-open -m`, separated by whitespace. The default is `cursor code idea`. |
+| `editors.conf` | Additional editor definitions. Entries override built-in rows with the same name on that machine. |
+
+For example, set VS Code as the client default.
+
+```sh
+mkdir -p ~/.config/cursor-open
+printf 'code\n' > ~/.config/cursor-open/editor
+```
+
+An explicit `-e` or a server-side `CURSOR_OPEN_EDITOR` value is sent with the request. Otherwise the client watcher chooses `CURSOR_OPEN_EDITOR`, then its `editor` file, then `cursor`.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `CURSOR_OPEN_EDITOR` | Default editor name on the machine running the command or watcher. |
+| `CURSOR_OPEN_MENU` | Server-side menu choices, overriding the `menu` file. |
+| `CURSOR_OPEN_CONFIG` | Configuration directory override. |
+| `CURSOR_OPEN_STATE` | Client state and log directory override. |
+| `CURSOR_OPEN_VSCODE_FLAGS` | Extra whitespace-separated CLI flags for VS Code-family editors, such as `-n`. Cursor uses `--classic` when this value is empty. |
+| `CURSOR_OPEN_JB_REMOTE` | JetBrains link mode, either `toolbox` (default) or `gateway`. Gateway mode requires an installed backend on the server. |
+| `CURSOR_OPEN_APP_DIRS` | Colon-separated directories to search for macOS application bundles. |
+
+Environment overrides must be present in the client watcher process to affect launches it performs.
+
+Each editor definition uses this format.
+
+```text
 name|kind|app-or-cli|scheme|JetBrains-hint
 ```
 
-- `vscode` kind (`cursor`, `code`, `code-insiders`, `vscodium`, `windsurf`): opens with `--folder-uri vscode-remote://ssh-remote+HOST/PATH`. The `--remote` flag is not used because it ignores the path.
-- `jetbrains` kind (`idea`, `pycharm`, `webstorm`, and others): the Toolbox `jetbrains://gateway/ssh/environment` link by default. Set `CURSOR_OPEN_JB_REMOTE=gateway` on the Mac to use the older `jetbrains-gateway://` link, which needs a backend installed on the server.
-- Add an editor by adding a row to `~/.config/cursor-open/editors.conf` on the Mac or the server. Rows there override the built-in table.
+Supported kinds are `vscode` and `jetbrains`. VS Code-family editors receive a `vscode-remote://ssh-remote+HOST/PATH` folder URI. JetBrains editors receive a Toolbox or Gateway link. If a custom editor name will be sent explicitly by the server, add its definition on both machines.
 
-Environment variables for the Mac side:
+## Key bindings
 
-- `CURSOR_OPEN_VSCODE_FLAGS`: extra flags for VS Code CLIs, for example `-n`.
-- `CURSOR_OPEN_JB_REMOTE`: `toolbox` (default) or `gateway`.
-- `CURSOR_OPEN_APP_DIRS`: colon-separated list of application folders to search.
+The integration snippets are installed separately.
 
-## Security
+- For tmux, copy the bindings from `integrations/tmux.conf` into `~/.tmux.conf` and reload with `tmux source-file ~/.tmux.conf`. `prefix E` opens the worktree root, and `prefix Ctrl-e` opens the editor menu.
+- For herdr, add the entries from `integrations/herdr.toml` to `~/.config/herdr/config.toml` and run `herdr server reload-config`. `prefix+shift+e` opens the focused pane's worktree root, and `prefix+ctrl+e` opens the menu.
 
-The watcher never runs commands sent by the server. A request line is `editor|path`. The Mac validates the editor name against `editors.conf`, requires an absolute path without control characters, and validates the host name. Anything else is logged as rejected and dropped.
+## Request handling and security
 
-Requests are written to `~/.cursor-open/requests` on the server, with the directory at mode 700. The file is truncated when it passes 64 KB.
+The client initiates the SSH connection. Each request contains an editor name and an absolute path, separated by `|`. The launcher checks the editor against the client editor table, validates the host, rejects paths with control characters, and URL-encodes paths for editor links.
 
-## Test
+Treat registered servers and local editor definitions as trusted. Anyone able to write requests as the remote account can ask the client to open a project from that server. Follow the selected IDE's workspace-trust prompts when opening unfamiliar code.
 
-On the server:
+Requests are stored in `~/.cursor-open/requests` on the server. The request command sets the directory to mode `700` and truncates the file before appending when it exceeds 64 KiB. The watcher follows new requests and skips existing contents when it connects or reconnects. Requests written while it is disconnected can be missed.
 
-```bash
-~/ide-ssh-open/test.sh
-```
-
-The suite covers URL encoding, the editor link forms, input validation, the server command (including git-root and menu modes), and an end-to-end run of the watcher with stubbed `ssh` and `cursor`. It needs `setsid` and GNU `stat`, so run it on Linux.
+Client logs are stored in `~/.local/state/cursor-open/cursor-open.log` and include host aliases and project paths. Keep runtime files and local configuration out of the repository.
 
 ## Troubleshooting
 
-- Nothing opens: check `~/.local/state/cursor-open/cursor-open.log` on the Mac, then `launchctl print gui/$(id -u)/dev.cursor-open.watch`.
-- `rejected request`: the line failed validation. Check the path and editor name.
-- Cursor opens an empty window: the first connection to a host installs the Cursor remote server, which can take a few seconds.
-- The watcher reconnects after a dropped SSH connection and skips the old backlog (`tail -n0`), so a reconnect does not reopen old requests.
+- If nothing opens, verify `ssh -o BatchMode=yes devbox true` from the client and inspect `~/.local/state/cursor-open/cursor-open.log`.
+- On Linux, check that the watcher is running and that the selected editor CLI is on its `PATH`.
+- On macOS, inspect the LaunchAgent with `launchctl print gui/$(id -u)/dev.cursor-open.watch`. Its output is recorded in `~/.local/state/cursor-open/launchd.log`.
+- For a rejected request, check the editor name and absolute path. The editor must be known on the client.
+- If an editor opens an empty window, try `cursor-open-launch` directly and inspect the editor's Remote SSH logs. A first connection may install its remote backend.
+- After a dropped SSH connection, the watcher retries after five seconds. Send another request after it reconnects.
+
+## Development
+
+| Path | Purpose |
+| --- | --- |
+| `bin/cursor-open` | Server-side request command. |
+| `bin/cursor-open-watch` | Client-side SSH watcher. |
+| `bin/cursor-open-launch` | Client-side editor launcher. |
+| `lib/common.sh` | Validation, URL encoding, configuration, and editor lookup. |
+| `editors.conf` | Built-in editor definitions. |
+| `integrations/` | tmux and herdr bindings, plus the macOS LaunchAgent template. |
+| `install.sh` | Symlink installation and client host registration. |
+| `test.sh`, `test/stubs/` | Tests and simulated SSH/editor commands. |
+
+Run the test suite from the checkout on Linux. It uses `setsid`, `ps`, and standard command-line utilities, and supplies stubs for SSH, editors, and macOS service commands.
+
+```sh
+./test.sh
+```
+
+The suite covers URL encoding, editor links, validation, request-write failures, watcher dispatch and cleanup, and plist generation with special characters in paths. Live editor launches and platform service integration need testing on the target client.
 
 ## Acknowledgements
 
