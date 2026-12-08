@@ -53,28 +53,63 @@ launch() {
     return 0
   fi
   co_log "$host: $editor $path"
-  if ! "$CO_ROOT/bin/cursor-open-launch" "$editor" "$host" "$path" >>"$logfile" 2>&1; then
+  "$CO_ROOT/bin/cursor-open-launch" "$editor" "$host" "$path" </dev/null >>"$logfile" 2>&1 &
+  launch_pid=$!
+  if ! wait "$launch_pid"; then
     co_log "$host: launch failed for $editor $path"
   fi
+  launch_pid=
 }
 
 follow() {
   host=$1
+  stream_dir=
+  ssh_pid=
+  launch_pid=
+  sleep_pid=
+  cleanup_follow() {
+    trap '' INT TERM
+    for pid in "$ssh_pid" "$launch_pid" "$sleep_pid"; do
+      [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    done
+    wait
+    [ -z "$stream_dir" ] || rm -rf "$stream_dir"
+  }
+  trap cleanup_follow EXIT
+  trap 'exit 0' INT TERM
+  stream_dir=$(mktemp -d "$CO_STATE_DIR/follow.XXXXXX") || co_die "cannot create watcher directory"
+  mkfifo "$stream_dir/requests" || co_die "cannot create watcher pipe"
   while :; do
     ssh -o BatchMode=yes -o ConnectTimeout=45 -o ClearAllForwardings=yes \
       -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$host" \
-      "mkdir -p ~/$CO_REQ_DIR && touch ~/$CO_REQ_FILE && exec tail -n0 -F ~/$CO_REQ_FILE" 2>>"$logfile" |
-      while IFS= read -r line; do
-        launch "$host" "$line"
-      done
+      "mkdir -p ~/$CO_REQ_DIR && touch ~/$CO_REQ_FILE && exec tail -n0 -F ~/$CO_REQ_FILE" >"$stream_dir/requests" 2>>"$logfile" &
+    ssh_pid=$!
+    while IFS= read -r line; do
+      launch "$host" "$line"
+    done <"$stream_dir/requests"
+    wait "$ssh_pid"
+    ssh_pid=
     co_log "$host: connection ended, retrying in 5s"
-    sleep 5
+    sleep 5 &
+    sleep_pid=$!
+    wait "$sleep_pid"
+    sleep_pid=
   done
 }
 
-trap 'kill 0' INT TERM
+followers=
+cleanup() {
+  trap '' INT TERM
+  for pid in $followers; do
+    kill "$pid" 2>/dev/null || true
+  done
+  wait
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 co_log "watching: $*"
 for h in "$@"; do
   follow "$h" &
+  followers="$followers $!"
 done
 wait

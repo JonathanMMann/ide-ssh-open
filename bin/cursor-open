@@ -106,10 +106,10 @@ fi
 
 dir=$HOME/$CO_REQ_DIR
 req=$HOME/$CO_REQ_FILE
-mkdir -p "$dir"
-chmod 700 "$dir"
+mkdir -p "$dir" || co_die "cannot create request directory: $dir"
+chmod 700 "$dir" || co_die "cannot secure request directory: $dir"
 if [ -f "$req" ] && [ "$(wc -c <"$req")" -gt 65536 ]; then
-  : >"$req"
+  : >"$req" || co_die "cannot truncate request file: $req"
 fi
-printf '%s\n' "$line" >>"$req"
+printf '%s\n' "$line" >>"$req" || co_die "cannot write request file: $req"
 printf 'cursor-open: requested %s in %s\n' "$path" "${editor:-default editor}" >&2

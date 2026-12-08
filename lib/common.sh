@@ -19,7 +19,7 @@ co_exec() {
     printf '%s\n' "$*"
     return 0
   fi
-  "$@"
+  exec "$@"
 }
 
 co_valid_editor() {

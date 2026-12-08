@@ -43,7 +43,30 @@ case $mode in
     if [ "$(uname)" = Darwin ]; then
       plist=$HOME/Library/LaunchAgents/$label.plist
       mkdir -p "$HOME/Library/LaunchAgents"
-      sed -e "s|@ROOT@|$root|g" -e "s|@HOME@|$HOME|g" "$root/integrations/$label.plist" >"$plist"
+      plist_tmp=$(mktemp "$plist.XXXXXX")
+      trap 'rm -f "$plist_tmp"' EXIT
+      CO_INSTALL_ROOT=$root CO_INSTALL_HOME=$HOME awk '
+        function xml_escape(value) {
+          gsub(/&/, "\\&amp;", value)
+          gsub(/</, "\\&lt;", value)
+          gsub(/>/, "\\&gt;", value)
+          return value
+        }
+        BEGIN {
+          root = xml_escape(ENVIRON["CO_INSTALL_ROOT"])
+          home = xml_escape(ENVIRON["CO_INSTALL_HOME"])
+        }
+        {
+          line = $0
+          while (match(line, /@(ROOT|HOME)@/)) {
+            token = substr(line, RSTART, RLENGTH)
+            printf "%s%s", substr(line, 1, RSTART - 1), token == "@ROOT@" ? root : home
+            line = substr(line, RSTART + RLENGTH)
+          }
+          print line
+        }
+      ' "$root/integrations/$label.plist" >"$plist_tmp"
+      mv -f "$plist_tmp" "$plist"
       launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
       launchctl bootstrap "gui/$(id -u)" "$plist"
       printf 'watcher running as LaunchAgent %s\n' "$label"

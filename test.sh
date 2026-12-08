@@ -81,6 +81,18 @@ emit -e idea "$tmp/repo" >/dev/null
 check emit-writes "idea|$real" "$(cat "$HOME/.cursor-open/requests")"
 check emit-dir-mode "700" "$(stat -c %a "$HOME/.cursor-open" 2>/dev/null || stat -f %Lp "$HOME/.cursor-open")"
 
+mv "$HOME/.cursor-open/requests" "$tmp/saved-requests"
+mkdir "$HOME/.cursor-open/requests"
+status=0
+output=$(emit "$tmp/repo") || status=$?
+check emit-write-failure-status "1" "$status"
+case $output in
+  *'requested '*) check emit-write-failure-message "no success message" "$output" ;;
+  *) check emit-write-failure-message "no success message" "no success message" ;;
+esac
+rmdir "$HOME/.cursor-open/requests"
+mv "$tmp/saved-requests" "$HOME/.cursor-open/requests"
+
 : >"$HOME/.cursor-open/requests"
 printf 'cursor\n' >"$CURSOR_OPEN_CONFIG/editor"
 printf 'testhost\n' >"$CURSOR_OPEN_CONFIG/hosts"
@@ -93,14 +105,39 @@ emit "$tmp/repo/sub" >/dev/null
 printf 'rm|-rf /\n' >>"$HOME/.cursor-open/requests"
 printf 'cursor|relative\n' >>"$HOME/.cursor-open/requests"
 sleep 2
-kill -TERM "-$wpid" 2>/dev/null
+kill -TERM "$wpid" 2>/dev/null
 wait "$wpid" 2>/dev/null
+check watch-stop-children "" "$(ps -o pid= -g "$wpid" 2>/dev/null | tr -d '[:space:]')"
+check watch-cleanup-pipes "" "$(find "$CURSOR_OPEN_STATE" -name 'follow.*' -print)"
 
 log=$CURSOR_OPEN_STATE/cursor-open.log
 check watch-idea "1" "$(grep -c 'ideHint=IU' "$log")"
 check watch-default-editor "1" "$(grep -c "ssh-remote+testhost$real/sub" "$log")"
 check watch-rejects-bad-editor "1" "$(grep -c 'rejected request: rm|-rf /' "$log")"
 check watch-rejects-relative "1" "$(grep -c 'rejected request: cursor|relative' "$log")"
+
+special="$tmp/checkout & < > | \\ @HOME@"
+mkdir -p "$special/integrations"
+cp "$root/install.sh" "$special/install.sh"
+cp -R "$root/bin" "$special/bin"
+cp "$root/integrations/dev.cursor-open.watch.plist" "$special/integrations/"
+printf '#!/bin/sh\nprintf "Darwin\\n"\n' >"$tmp/bin/uname"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/launchctl"
+chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl"
+status=0
+"$special/install.sh" mac testhost >"$tmp/install-output" 2>&1 || status=$?
+check install-special-path-status "0" "$status"
+plist=$HOME/Library/LaunchAgents/dev.cursor-open.watch.plist
+expected="$tmp/checkout &amp; &lt; &gt; | \\ @HOME@/bin/cursor-open-watch"
+check install-special-path-value "    <string>$expected</string>" "$(grep -F "$expected" "$plist")"
+cp "$plist" "$tmp/saved.plist"
+rm "$special/integrations/dev.cursor-open.watch.plist"
+status=0
+"$special/install.sh" mac testhost >"$tmp/install-output" 2>&1 || status=$?
+check install-failed-template-status "2" "$status"
+check install-failed-template-preserves-plist "$(cat "$tmp/saved.plist")" "$(cat "$plist")"
+check install-cleanup-tempfiles "" "$(find "$HOME/Library/LaunchAgents" -name '*.plist.*' -print)"
+rm "$tmp/bin/uname" "$tmp/bin/launchctl"
 
 if [ "$fails" -eq 0 ]; then
   printf '\nall passed\n'
